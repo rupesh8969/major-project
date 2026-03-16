@@ -1,0 +1,3 @@
+# Placeholder for YOLO weights directory
+# Place custom trained YOLO model here as: plate_detector.pt
+# If not present, the system will use pre-trained YOLOv8n model

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vehicle Number Plate Recognition System</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <!-- Header -->
+    <header class="header">
+        <div class="container">
+            <h1>🚗 Vehicle Number Plate Recognition System</h1>
+            <p class="subtitle">AI-Powered License Plate Detection & Recognition</p>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <div class="container">
+        
+        <!-- Upload Section -->
+        <section class="upload-section">
+            <h2>📤 Upload Image or Use Webcam</h2>
+            
+            <div class="upload-options">
+                <!-- File Upload -->
+                <div class="upload-box">
+                    <input type="file" id="fileInput" accept="image/*" style="display: none;">
+                    <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">
+                        📁 Choose Image File
+                    </button>
+                    <p class="hint">Supported: JPG, PNG, JPEG</p>
+                </div>
+
+                <!-- Webcam Capture -->
+                <div class="upload-box">
+                    <button class="btn btn-secondary" id="webcamBtn" onclick="toggleWebcam()">
+                        📷 Use Webcam
+                    </button>
+                    <p class="hint">Capture live from camera</p>
+                </div>
+            </div>
+
+            <!-- Webcam Container (Hidden by default) -->
+            <div id="webcamContainer" class="webcam-container" style="display: none;">
+                <video id="webcam" autoplay playsinline></video>
+                <canvas id="canvas" style="display: none;"></canvas>
+                <div class="webcam-controls">
+                    <button class="btn btn-success" onclick="captureFromWebcam()">📸 Capture Photo</button>
+                    <button class="btn btn-danger" onclick="stopWebcam()">❌ Close Webcam</button>
+                </div>
+            </div>
+
+            <!-- Preview Image -->
+            <div id="imagePreview" class="image-preview" style="display: none;">
+                <h3>Selected Image:</h3>
+                <img id="previewImg" src="" alt="Preview">
+                <button class="btn btn-primary btn-large" onclick="processImage()">
+                    🔍 Detect & Recognize Plate
+                </button>
+            </div>
+        </section>
+
+        <!-- Loading Spinner -->
+        <div id="loadingSpinner" class="loading-spinner" style="display: none;">
+            <div class="spinner"></div>
+            <p>Processing image... Please wait</p>
+        </div>
+
+        <!-- Results Section -->
+        <section id="resultsSection" class="results-section" style="display: none;">
+            <h2>✅ Detection Results</h2>
+            
+            <!-- Plate Number Display -->
+            <div class="plate-display">
+                <h3>Detected Plate Number:</h3>
+                <div class="plate-number" id="plateNumber">MH12AB1234</div>
+                <div class="confidence">
+                    Confidence: <span id="confidence">95%</span>
+                </div>
+            </div>
+
+            <!-- Processed Images -->
+            <div class="processed-images">
+                <div class="image-card">
+                    <h4>Original Image</h4>
+                    <img id="originalImage" src="" alt="Original">
+                </div>
+                <div class="image-card">
+                    <h4>Detected Plate</h4>
+                    <img id="croppedImage" src="" alt="Cropped">
+                </div>
+                <div class="image-card">
+                    <h4>Preprocessed</h4>
+                    <img id="preprocessedImage" src="" alt="Preprocessed">
+                </div>
+            </div>
+
+            <!-- Vehicle Details -->
+            <div class="vehicle-details">
+                <h3>🚙 Vehicle Details</h3>
+                <table class="details-table">
+                    <tr>
+                        <td><strong>Plate Number:</strong></td>
+                        <td id="detailPlateNumber">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Owner Name:</strong></td>
+                        <td id="detailOwnerName">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Vehicle Model:</strong></td>
+                        <td id="detailVehicleModel">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Vehicle Color:</strong></td>
+                        <td id="detailVehicleColor">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Registration Date:</strong></td>
+                        <td id="detailRegistrationDate">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Registration State:</strong></td>
+                        <td id="detailRegistrationState">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Vehicle Type:</strong></td>
+                        <td id="detailVehicleType">-</td>
+                    </tr>
+                    <tr>
+                        <td><strong>Status:</strong></td>
+                        <td id="detailStatus">-</td>
+                    </tr>
+                </table>
+            </div>
+
+            <!-- Action Buttons -->
+            <div class="action-buttons">
+                <button class="btn btn-secondary" onclick="resetForm()">🔄 Detect Another</button>
+                <button class="btn btn-info" onclick="downloadResults()">💾 Download Results</button>
+                <button class="btn btn-success" onclick="viewLogs()">📋 View All Logs</button>
+            </div>
+        </section>
+
+        <!-- Logs Section -->
+        <section id="logsSection" class="logs-section" style="display: none;">
+            <h2>📋 Detection History</h2>
+            <div class="logs-controls">
+                <input type="text" id="searchInput" placeholder="Search by plate number..." class="search-input">
+                <button class="btn btn-primary" onclick="searchLogs()">🔍 Search</button>
+                <button class="btn btn-secondary" onclick="hideLogsSection()">❌ Close</button>
+            </div>
+            
+            <div id="logsContainer" class="logs-container">
+                <!-- Logs will be populated here dynamically -->
+            </div>
+        </section>
+    </div>
+
+    <!-- Footer -->
+    <footer class="footer">
+        <div class="container">
+            <p>&copy; 2025 Vehicle Plate Recognition System | Final Year Project</p>
+            <p>Powered by YOLO + OCR + FastAPI</p>
+        </div>
+    </footer>
+
+    <!-- Include JavaScript -->
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
