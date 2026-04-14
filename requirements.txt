@@ -8,23 +8,20 @@ python-multipart==0.0.6
 
 # Computer Vision & Image Processing
 opencv-python==4.9.0.80
-numpy==1.24.3
-Pillow==10.2.0
+numpy<2
+Pillow>=10.2.0
 
 # YOLO Object Detection
 ultralytics==8.1.0
-torch==2.1.2
-torchvision==0.16.2
+torch>=2.1.2
+torchvision>=0.16.2
 
 # OCR Libraries (Choose one or install both)
 # Option 1: Tesseract OCR (Lighter, requires Tesseract installation)
 pytesseract==0.3.10
 
 # Option 2: EasyOCR (Heavier but more accurate, no external dependencies)
-easyocr==1.7.0
-
-# Database
-sqlite3  # Built-in with Python
+easyocr>=1.7.0
 
 # Utilities
 python-dateutil==2.8.2

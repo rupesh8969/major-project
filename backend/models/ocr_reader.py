@@ -1,6 +1,7 @@
 """
 OCR (Optical Character Recognition) Module
-Extracts text from number plate images using Tesseract or EasyOCR
+Extracts text from number plate images using Tesseract or EasyOCR.
+Enhanced with multi-pass recognition and smart character correction.
 """
 
 import cv2
@@ -48,262 +49,157 @@ class OCRReader:
                 # Initialize EasyOCR with English language
                 # gpu=False for CPU usage (set True if you have CUDA GPU)
                 self.reader = easyocr.Reader(['en'], gpu=False, verbose=False)
-                print("✅ EasyOCR loaded successfully!")
+                print("✅ EasyOCR initialized successfully")
             except Exception as e:
-                print(f"⚠️ Failed to load EasyOCR: {e}")
+                print(f"❌ Error initializing EasyOCR: {e}")
                 self.use_easyocr = False
         
-        if not self.use_easyocr and self.use_tesseract:
-            print("✅ Using Tesseract OCR")
-        
         if not self.use_easyocr and not self.use_tesseract:
-            print("❌ No OCR engine available! Please install pytesseract or easyocr")
-    
-    def read_text(self, image):
+            print("❌ Critical Error: No OCR library available (Install easyocr or pytesseract)")
+
+    def read_text(self, image_variations):
         """
-        Extract text from plate image
+        Tries to read text from a list of preprocessed images.
+        Returns the best result.
         
         Args:
-            image: Preprocessed plate image (numpy array)
-            
+           image_variations: A single numpy array (image) or a list of numpy arrays.
+           
         Returns:
-            Extracted text string
+            Best detected text string
         """
+        best_text = ""
+        max_conf = 0.0
+        
+        # If a single image is passed, wrap it in a list
+        if not isinstance(image_variations, list):
+            image_variations = [image_variations]
+            
+        for img in image_variations:
+            text, conf = self._read_single_image(img)
+            
+            # Smart cleanup
+            clean_text = self._smart_cleanup(text)
+            
+            # Heuristic to choose the best result:
+            # 1. Prefer longer alphanumeric strings (likely to be full plate)
+            # 2. If same length, prefer higher confidence
+            
+            if len(clean_text) > len(best_text):
+                best_text = clean_text
+                max_conf = conf
+            elif len(clean_text) == len(best_text) and conf > max_conf:
+                best_text = clean_text
+                max_conf = conf
+                
+        return best_text
+    
+    def _read_single_image(self, image):
+        """
+        Reads text from a single image using configured OCR engine
+        """
+        text = ""
+        conf = 0.0
         
         if self.use_easyocr:
-            return self._read_with_easyocr(image)
+            try:
+                # detail=1 gives bounding box, text, and confidence
+                # paragraph=False treats each line separately (good for plates)
+                results = self.reader.readtext(image, detail=1, paragraph=False)
+                
+                # Sort results from left to right based on bounding box x-coordinate
+                # bbox is [[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]]
+                results.sort(key=lambda r: r[0][0][0]) 
+                
+                # Join texts found
+                text_parts = []
+                total_conf = 0
+                count = 0
+                
+                for (_, txt, confidence) in results:
+                    # Filter out low confidence noise or very short distinct blocks usually noise
+                    if confidence > 0.3: 
+                        text_parts.append(txt)
+                        total_conf += confidence
+                        count += 1
+                
+                text = "".join(text_parts)
+                if count > 0:
+                    conf = total_conf / count
+                    
+            except Exception as e:
+                print(f"EasyOCR Error: {e}")
+                
         elif self.use_tesseract:
-            return self._read_with_tesseract(image)
-        else:
-            return "NO_OCR_ENGINE"
-    
-    def _read_with_easyocr(self, image):
-        """
-        Read text using EasyOCR
+            try:
+                # Tesseract configuration for single line of text
+                # psm 7 = Treat the image as a single text line.
+                custom_config = r'--oem 3 --psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+                text = pytesseract.image_to_string(image, config=custom_config)
+                conf = 0.5 # Tesseract doesn't give confidence easily with image_to_string
+            except Exception as e:
+                print(f"Tesseract Error: {e}")
+                
+        return text, conf
         
-        EasyOCR is a deep learning-based OCR that's very accurate
-        It can handle various fonts and orientations
+    def _smart_cleanup(self, text):
         """
-        try:
-            # EasyOCR can work with both grayscale and color images
-            # It returns list of (bbox, text, confidence)
-            results = self.reader.readtext(image)
-            
-            if not results:
-                return ""
-            
-            # Combine all detected text
-            # Sort by x-coordinate to maintain left-to-right order
-            results.sort(key=lambda x: x[0][0][0])  # Sort by left-most x coordinate
-            
-            text = " ".join([result[1] for result in results])
-            
-            # Clean the text
-            text = self._clean_plate_text(text)
-            
-            return text
-            
-        except Exception as e:
-            print(f"❌ EasyOCR error: {e}")
+        Cleans up OCR text and corrects common mistakes for license plates.
+        """
+        if not text:
             return ""
-    
-    def _read_with_tesseract(self, image):
-        """
-        Read text using Tesseract OCR
-        
-        Tesseract is Google's open-source OCR engine
-        Fast but may need more preprocessing
-        """
-        try:
-            # Tesseract configuration
-            # --psm 7: Treat image as a single text line
-            # --oem 3: Use default OCR Engine Mode
-            # -c tessedit_char_whitelist: Only allow these characters
-            custom_config = r'--oem 3 --psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-            
-            # Extract text
-            text = pytesseract.image_to_string(image, config=custom_config)
-            
-            # Clean the text
-            text = self._clean_plate_text(text)
-            
-            return text
-            
-        except Exception as e:
-            print(f"❌ Tesseract error: {e}")
-            return ""
-    
-    def _clean_plate_text(self, text):
-        """
-        Clean and format the extracted text
-        
-        - Remove special characters
-        - Convert to uppercase
-        - Remove spaces (plates usually don't have spaces in data)
-        - Fix common OCR mistakes
-        """
-        
-        # Convert to uppercase
+
+        # Upper case and remove special characters
         text = text.upper()
-        
-        # Remove newlines and extra spaces
-        text = text.replace('\n', ' ').replace('\r', '')
-        text = ' '.join(text.split())
-        
-        # Fix common OCR mistakes for license plates
-        # O (letter) vs 0 (zero), I (letter) vs 1 (one), etc.
-        replacements = {
-            'O': '0',  # In most Indian plates, O is actually 0
-            'I': '1',  # I is usually 1
-            'Z': '2',  # Sometimes Z is misread 2
-            'S': '5',  # S can be 5
-            'B': '8',  # B can be 8
-            'G': '6',  # G can be 6
-        }
-        
-        # Apply replacements intelligently (only for digits in expected positions)
-        # Indian format: XX00XX0000 or XX-00-XX-0000
-        # First 2-4 chars are letters, rest are numbers
-        
-        # Keep only alphanumeric characters
+        # Remove anything that is NOT A-Z or 0-9
         text = re.sub(r'[^A-Z0-9]', '', text)
         
-        return text
-    
-    def read_text_with_confidence(self, image):
-        """
-        Extract text along with confidence scores
-        
-        Args:
-            image: Preprocessed plate image
-            
-        Returns:
-            Dictionary with 'text' and 'confidence'
-        """
-        
-        if self.use_easyocr:
-            try:
-                results = self.reader.readtext(image)
-                
-                if not results:
-                    return {"text": "", "confidence": 0.0}
-                
-                # Get text with highest confidence
-                best_result = max(results, key=lambda x: x[2])
-                text = self._clean_plate_text(best_result[1])
-                confidence = best_result[2]
-                
-                return {"text": text, "confidence": confidence}
-                
-            except Exception as e:
-                print(f"❌ Error: {e}")
-                return {"text": "", "confidence": 0.0}
-        
-        elif self.use_tesseract:
-            try:
-                # Get detailed data from Tesseract
-                custom_config = r'--oem 3 --psm 7'
-                data = pytesseract.image_to_data(image, config=custom_config, output_type=pytesseract.Output.DICT)
-                
-                # Filter out empty text and low confidence
-                texts = []
-                confidences = []
-                
-                for i, conf in enumerate(data['conf']):
-                    if int(conf) > 0:  # Valid confidence
-                        text = data['text'][i]
-                        if text.strip():
-                            texts.append(text)
-                            confidences.append(int(conf))
-                
-                if not texts:
-                    return {"text": "", "confidence": 0.0}
-                
-                # Combine texts and calculate average confidence
-                combined_text = " ".join(texts)
-                avg_confidence = sum(confidences) / len(confidences) / 100.0  # Convert to 0-1 scale
-                
-                cleaned_text = self._clean_plate_text(combined_text)
-                
-                return {"text": cleaned_text, "confidence": avg_confidence}
-                
-            except Exception as e:
-                print(f"❌ Error: {e}")
-                return {"text": "", "confidence": 0.0}
-        
-        else:
-            return {"text": "NO_OCR_ENGINE", "confidence": 0.0}
-    
-    def validate_plate_format(self, text):
-        """
-        Validate if extracted text matches Indian license plate format
-        
-        Indian formats:
-        - XX00XX0000 (old format)
-        - XX00XX0000 (new format, same structure)
-        
-        Returns:
-            True if valid format, False otherwise
-        """
-        
-        # Remove spaces and hyphens
-        text = text.replace(" ", "").replace("-", "")
-        
-        # Check length (should be 10 characters)
-        if len(text) != 10:
-            return False
-        
-        # Check pattern: 2 letters, 2 digits, 2 letters, 4 digits
-        pattern = r'^[A-Z]{2}[0-9]{2}[A-Z]{2}[0-9]{4}$'
-        
-        return bool(re.match(pattern, text))
-    
-    def format_plate_text(self, text):
-        """
-        Format plate text in standard format: XX-00-XX-0000
-        
-        Args:
-            text: Raw plate text
-            
-        Returns:
-            Formatted plate text
-        """
-        
-        # Clean text
-        text = text.replace(" ", "").replace("-", "").upper()
-        
-        # If length is correct, format it
-        if len(text) == 10:
-            return f"{text[0:2]}-{text[2:4]}-{text[4:6]}-{text[6:10]}"
-        
-        return text
+        if len(text) < 4:
+            return ""
 
-# Example usage (for testing)
+        # Common OCR Logic Errors Mapping
+        # This is a bit tricky since 'O' can be '0' and '0' can be 'O'.
+        # We can use position based logic if we assume standard format strings, 
+        # but plates vary. 
+        # A safer bet for generic "fix":
+        
+        # 1. Letters that look like numbers (to be fixed if found in numeric positions)
+        # 2. Numbers that look like letters (to be fixed if found in alpha positions)
+        
+        # Indian Plate Standard: SS DD SS DDDD (Total 10)
+        # or old: SS DD DDDD (Total 8-9)
+        # Commercial: SS DD S DDDD
+        
+        text_list = list(text)
+        length = len(text_list)
+        
+        # Helper dicts
+        dict_char_to_int = {'O': '0', 'I': '1', 'Z': '2', 'J': '3', 'A': '4', 'S': '5', 'G': '6', 'T': '7', 'B': '8', 'Q': '0'}
+        dict_int_to_char = {'0': 'O', '1': 'I', '2': 'Z', '3': 'J', '4': 'A', '5': 'S', '6': 'G', '7': 'T', '8': 'B'}
+        
+        # Heuristic: First 2 chars are usually State Code (Letters)
+        for i in range(min(2, length)):
+            if text_list[i] in dict_int_to_char:
+                text_list[i] = dict_int_to_char[text_list[i]]
+                
+        # Heuristic: Next 2 chars are usually District Code (Numbers)
+        # Indices 2, 3
+        if length >= 4:
+            for i in range(2, 4):
+                 if text_list[i] in dict_char_to_int:
+                    text_list[i] = dict_char_to_int[text_list[i]]
+
+        # Heuristic: Last 4 chars are usually unique number (Numbers)
+        # Indices length-4 to length
+        if length >= 8:
+            for i in range(length - 4, length):
+                 if text_list[i] in dict_char_to_int:
+                    text_list[i] = dict_char_to_int[text_list[i]]
+                    
+        clean_text = "".join(text_list)
+        return clean_text
+
 if __name__ == "__main__":
     ocr = OCRReader()
-    
-    # Test with a sample plate image
-    test_image_path = "test_plate.jpg"
-    import os
-    
-    if os.path.exists(test_image_path):
-        image = cv2.imread(test_image_path)
-        
-        # Read text
-        text = ocr.read_text(image)
-        print(f"📝 Extracted Text: {text}")
-        
-        # Read with confidence
-        result = ocr.read_text_with_confidence(image)
-        print(f"📝 Text: {result['text']}")
-        print(f"📊 Confidence: {result['confidence']:.2%}")
-        
-        # Validate format
-        is_valid = ocr.validate_plate_format(result['text'])
-        print(f"✅ Valid format: {is_valid}")
-        
-        # Format text
-        formatted = ocr.format_plate_text(result['text'])
-        print(f"📋 Formatted: {formatted}")
-    else:
-        print("⚠️ No test image found. Place a test_plate.jpg in the same directory.")
+    # Mock test if needed
+    print("OCR Reader Loaded")

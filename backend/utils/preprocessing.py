@@ -1,7 +1,7 @@
 """
 Image Preprocessing Utilities
 This module contains functions to preprocess number plate images
-for better OCR accuracy
+for better OCR accuracy.
 """
 
 import cv2
@@ -9,95 +9,70 @@ import numpy as np
 
 def preprocess_plate(image):
     """
-    Preprocess license plate image for OCR
-    
-    Steps:
-    1. Convert to grayscale
-    2. Apply denoising
-    3. Increase contrast
-    4. Apply thresholding (binarization)
-    5. Morphological operations to clean up
-    
-    Args:
-        image: Input plate image (BGR format from OpenCV)
-        
-    Returns:
-        Preprocessed image ready for OCR
+    Main preprocessing function that returns the best version for OCR.
+    It tries to create a high-contrast,, noise-free image.
     """
+    # 1. Resize (Upscale) - OCR works better on larger text
+    # Scale up if width is small
+    height, width = image.shape[:2]
+    if width < 300:
+        scale = 300 / width
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     
-    # Step 1: Convert to grayscale
-    # OCR works better on grayscale images
+    # 2. Convert to grayscale
     if len(image.shape) == 3:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     else:
         gray = image.copy()
-    
-    # Step 2: Resize if image is too small (improves OCR accuracy)
-    height, width = gray.shape
-    if width < 200:
-        scale_factor = 200 / width
-        new_width = int(width * scale_factor)
-        new_height = int(height * scale_factor)
-        gray = cv2.resize(gray, (new_width, new_height), interpolation=cv2.INTER_CUBIC)
-    
-    # Step 3: Apply denoising to remove noise
-    # Bilateral filter removes noise while preserving edges
+        
+    # 3. Denoise
     denoised = cv2.bilateralFilter(gray, 11, 17, 17)
     
-    # Step 4: Increase contrast using CLAHE
-    # CLAHE (Contrast Limited Adaptive Histogram Equalization)
-    # This helps in low-light or over-exposed images
+    # 4. Enhance Contrast using CLAHE
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     enhanced = clahe.apply(denoised)
     
-    # Step 5: Apply adaptive thresholding for binarization
-    # This converts image to black and white
-    # Adaptive threshold works better than simple threshold for varying lighting
-    binary = cv2.adaptiveThreshold(
-        enhanced,
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY,
-        11,  # Block size
-        2    # Constant subtracted from mean
-    )
+    # 5. Thresholding (Binarization)
+    # Otsu's thresholding automatically finds optimum threshold
+    _, binary = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     
-    # Step 6: Morphological operations to clean up the image
-    # Remove small noise particles
-    kernel = np.ones((2, 2), np.uint8)
-    
-    # Opening: Removes small white noise
-    opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel, iterations=1)
-    
-    # Closing: Fills small black holes
-    closed = cv2.morphologyEx(opened, cv2.MORPH_CLOSE, kernel, iterations=1)
-    
-    return closed
+    return binary
 
-def preprocess_aggressive(image):
+def get_preprocessing_variations(image):
     """
-    More aggressive preprocessing for difficult images
-    Use this if standard preprocessing doesn't work well
+    Returns a list of different preprocessed versions of the plate image.
+    Different OCR engines/lighting conditions might prefer different processing.
     """
+    variations = []
     
-    # Convert to grayscale
+    # Variation 1: Grayscale + Resize (Basic)
     if len(image.shape) == 3:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     else:
         gray = image.copy()
+        
+    height, width = gray.shape[:2]
+    if width < 300:
+        scale = 300 / width
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     
-    # Resize for better processing
-    gray = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    variations.append(gray)
     
-    # Apply Gaussian blur
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    # Variation 2: Contrast Enhanced (CLAHE)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    contrast = clahe.apply(gray)
+    variations.append(contrast)
     
-    # Try Otsu's thresholding
-    # Otsu automatically finds the best threshold value
-    _, binary = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # Variation 3: Binary (Thresholded)
+    _, binary = cv2.threshold(contrast, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    variations.append(binary)
     
-    # Invert if background is white (plates usually have dark text on light background)
-    # Count white vs black pixels
+    # Variation 4: Denoised Binary
+    denoised = cv2.fastNlMeansDenoising(binary, None, 10, 7, 21)
+    variations.append(denoised)
+    
+    return variations
+
     white_pixels = np.sum(binary == 255)
     black_pixels = np.sum(binary == 0)
     

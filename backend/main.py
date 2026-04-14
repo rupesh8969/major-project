@@ -10,16 +10,23 @@ from fastapi.responses import JSONResponse, HTMLResponse
 import uvicorn
 import cv2
 import numpy as np
+import hashlib
 from datetime import datetime
 import os
 import shutil
 from pathlib import Path
+import PIL.Image
+
+# Fix for Pillow 10.0.0+ removing ANTIALIAS
+if not hasattr(PIL.Image, 'ANTIALIAS'):
+    PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
 
 # Import our custom modules
 from models.plate_detector import PlateDetector
 from models.ocr_reader import OCRReader
-from utils.preprocessing import preprocess_plate
+from utils.preprocessing import preprocess_plate, get_preprocessing_variations
 from utils.database_handler import DatabaseHandler
+from utils.image_quality import analyze_image_quality, generate_plate_format_info, estimate_character_confidence
 
 # Initialize FastAPI app
 app = FastAPI(title="Vehicle Plate Recognition API", version="1.0.0")
@@ -101,6 +108,14 @@ async def detect_plate(file: UploadFile = File(...)):
         confidence = plate_info['confidence']
         
         # Step 3: Crop the detected plate region
+        # Add a small padding to improve OCR accuracy near edges
+        padding = 5
+        h, w, _ = image.shape
+        y1 = max(0, y1 - padding)
+        y2 = min(h, y2 + padding)
+        x1 = max(0, x1 - padding)
+        x2 = min(w, x2 + padding)
+        
         plate_crop = image[y1:y2, x1:x2]
         
         # Save cropped plate
@@ -108,24 +123,43 @@ async def detect_plate(file: UploadFile = File(...)):
         cropped_path = UPLOAD_DIR / cropped_filename
         cv2.imwrite(str(cropped_path), plate_crop)
         
-        # Step 4: Preprocess the plate image
-        print("🔧 Preprocessing plate image...")
+        # Step 4: Preprocess the plate image (Generate Multiple Variations)
+        print("🔧 Preprocessing plate image with multiple variations...")
+        # Get standard preprocessed image for display/debugging
         preprocessed_plate = preprocess_plate(plate_crop)
         
-        # Save preprocessed image for debugging
+        # Get all variations for robust OCR
+        preprocessing_variations = get_preprocessing_variations(plate_crop)
+        # Add original crop to variations as a fallback
+        if len(plate_crop.shape) == 3:
+             preprocessing_variations.append(cv2.cvtColor(plate_crop, cv2.COLOR_BGR2GRAY))
+        else:
+             preprocessing_variations.append(plate_crop)
+
+        # Save standard preprocessed image for debugging
         preprocessed_filename = f"preprocessed_{timestamp}.jpg"
         preprocessed_path = UPLOAD_DIR / preprocessed_filename
         cv2.imwrite(str(preprocessed_path), preprocessed_plate)
         
-        # Step 5: Extract text using OCR
-        print("📝 Extracting text from plate...")
-        plate_text = ocr_reader.read_text(preprocessed_plate)
-        
-        if not plate_text or len(plate_text) < 4:
-            plate_text = ocr_reader.read_text(plate_crop)  # Try with original crop
+        # Step 5: Extract text using OCR (using all variations)
+        print(f"📝 Extracting text from plate using {len(preprocessing_variations)} image variations...")
+        plate_text = ocr_reader.read_text(preprocessing_variations)
         
         # Clean the extracted text
+        # Remove spaces and hyphens for consistency
         plate_text = plate_text.upper().replace(" ", "").replace("-", "")
+        
+        # Step 5B: Analyze image quality
+        print("🎯 Analyzing image quality...")
+        quality_score, quality_feedback = analyze_image_quality(plate_crop)
+        
+        # Step 5C: Get plate format information
+        print("📋 Validating plate format...")
+        plate_format_info = generate_plate_format_info(plate_text)
+        
+        # Step 5D: Estimate character confidence
+        char_conf = estimate_character_confidence(plate_text, confidence)
+
         
         # Step 6: Get vehicle details (dummy data for demonstration)
         vehicle_details = get_vehicle_details(plate_text)
@@ -152,6 +186,12 @@ async def detect_plate(file: UploadFile = File(...)):
                 "cropped": f"/uploads/{cropped_filename}",
                 "preprocessed": f"/uploads/{preprocessed_filename}"
             },
+            "image_quality": {
+                "score": quality_score,
+                "feedback": quality_feedback
+            },
+            "plate_format": plate_format_info,
+            "character_confidence": char_conf,
             "timestamp": timestamp
         }
         
@@ -191,28 +231,167 @@ async def search_plate(plate_number: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.get("/api/stats")
+async def get_statistics():
+    """Get system statistics"""
+    try:
+        logs = db_handler.get_all_logs()
+        total_detections = len(logs)
+        unique_plates = len(set(log.get('plate_number', '') for log in logs))
+        avg_confidence = sum(float(log.get('confidence', 0)) for log in logs) / max(total_detections, 1) * 100
+        
+        return JSONResponse({
+            "success": True,
+            "total_detections": total_detections,
+            "unique_plates": unique_plates,
+            "avg_confidence": round(avg_confidence, 2),
+            "last_detection": logs[0].get('created_at') if logs else None
+        })
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/export-csv")
+async def export_csv():
+    """Export all detections to CSV"""
+    try:
+        logs = db_handler.get_all_logs()
+        
+        import csv
+        from io import StringIO
+        
+        csv_buffer = StringIO()
+        if logs:
+            fieldnames = logs[0].keys()
+            writer = csv.DictWriter(csv_buffer, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(logs)
+        
+        return JSONResponse({
+            "success": True,
+            "csv_data": csv_buffer.getvalue()
+        })
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/api/check-duplicate/{plate_number}")
+async def check_duplicate(plate_number: str):
+    """Check if plate number was detected before"""
+    try:
+        result = db_handler.search_by_plate(plate_number)
+        if result:
+            count = len(result) if isinstance(result, list) else 1
+            return JSONResponse({
+                "success": True,
+                "is_duplicate": True,
+                "count": count,
+                "first_seen": result[0].get('created_at') if isinstance(result, list) else result.get('created_at')
+            })
+        else:
+            return JSONResponse({
+                "success": True,
+                "is_duplicate": False,
+                "count": 0
+            })
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 def get_vehicle_details(plate_number: str):
     """
-    Generate dummy vehicle details based on plate number
-    In a real system, this would query a government database
+    Generate diverse and consistent dummy vehicle details based on plate number.
+    In a real system, this would query a government database.
     """
     
-    # Dummy data generator
-    owners = ["Rajesh Kumar", "Priya Sharma", "Amit Patel", "Sneha Reddy", "Vikram Singh"]
-    models = ["Maruti Swift", "Hyundai Creta", "Honda City", "Tata Nexon", "Mahindra XUV500"]
-    colors = ["White", "Silver", "Black", "Red", "Blue"]
+    # 1. Clean plate number
+    plate_clean = plate_number.upper().replace(" ", "").replace("-", "")
+
+    # 2. Demo Database (Add specific plates here for presentations)
+    demo_db = {
+        "MH12DE1433": {
+            "owner_name": "Rupesh Kumar",
+            "vehicle_model": "Tata Harrier Dark Edition",
+            "vehicle_color": "Black",
+            "registration_date": "2023-01-15",
+            "registration_state": "Maharashtra",
+            "vehicle_type": "Private SUV",
+            "status": "Active"
+        },
+        "KA05HA1985": {
+            "owner_name": "Tech Solutions Pvt Ltd",
+            "vehicle_model": "Toyota Innova Crysta",
+            "vehicle_color": "White", 
+            "registration_date": "2022-05-20",
+            "registration_state": "Karnataka",
+            "vehicle_type": "Commercial",
+            "status": "Active"
+        }
+    }
     
-    # Use plate number to generate consistent "random" data
-    index = sum(ord(c) for c in plate_number) % len(owners)
+    # Check if plate exists in demo database
+    if plate_clean in demo_db:
+        result = demo_db[plate_clean]
+        result["plate_number"] = plate_number
+        return result
+
+    # 3. Enhanced Dummy Data Generator
+    # Using MD5 hash ensures that the same plate ALWAYS generates the same details
+    # but different plates generate different details.
     
+    # Large datasets for variety
+    first_names = ["Rajesh", "Priya", "Amit", "Sneha", "Vikram", "Rahul", "Anjali", "Suresh", "Kavita", "Arjun", "Zara", "Mohammed", "David", "Lakshmi", "Rohan", "Ishaan", "Vihaan", "Aditya", "Sai", "Reyansh"]
+    last_names = ["Kumar", "Sharma", "Patel", "Reddy", "Singh", "Verma", "Gupta", "Nair", "Iyer", "Khan", "Fernandes", "Mehta", "Chopra", "Das", "Rao", "Joshi", "Mishra", "Gowda", "Kulkarni", "Deshmukh"]
+    
+    models = [
+        "Maruti Swift", "Hyundai Creta", "Honda City", "Tata Nexon", "Mahindra XUV700", 
+        "Kia Seltos", "Toyota Fortuner", "Maruti Baleno", "Tata Punch", "Mahindra Thar",
+        "Hyundai Venue", "Honda Amaze", "Volkswagen Virtus", "Skoda Slavia", "MG Hector",
+        "Renault Kiger", "Nissan Magnite", "Jeep Compass", "Tata Safari", "Mahindra Scorpio-N"
+    ]
+    
+    colors = ["White", "Silver", "Black", "Red", "Blue", "Grey", "Bronze", "Orange", "Green", "Beige"]
+    states = ["Maharashtra", "Delhi", "Karnataka", "Tamil Nadu", "Gujarat", "Telangana", "Uttar Pradesh", "West Bengal", "Rajasthan", "Madhya Pradesh"]
+    types = ["Private Car", "Commercial Vehicle", "Taxi", "Government Vehicle"]
+    
+    # Generate deterministic hash from plate number
+    hash_obj = hashlib.md5(plate_clean.encode())
+    hash_int = int(hash_obj.hexdigest(), 16)
+    
+    # Select attributes using modulo arithmetic on the hash
+    # This guarantees consistent results for the same input
+    owner_first = first_names[hash_int % len(first_names)]
+    # Use different 'slices' of the hash for different attributes to avoid correlation
+    owner_last = last_names[(hash_int // 13) % len(last_names)]
+    model = models[(hash_int // 97) % len(models)]
+    color = colors[(hash_int // 43) % len(colors)]
+    state_idx = (hash_int // 157) % len(states)
+    state = states[state_idx]
+    v_type = types[(hash_int // 263) % len(types)]
+    
+    # Generate a consistent date
+    year = 2015 + (hash_int % 10)  # Random year between 2015-2024
+    month = 1 + ((hash_int // 17) % 12)
+    day = 1 + ((hash_int // 29) % 28)
+    
+    # If state matches plate code (e.g., MH -> Maharashtra), prioritize that
+    # Simple heuristic for common Indian states
+    plate_prefix = plate_clean[:2]
+    state_map = {
+        "MH": "Maharashtra", "DL": "Delhi", "KA": "Karnataka", "TN": "Tamil Nadu",
+        "GJ": "Gujarat", "TS": "Telangana", "UP": "Uttar Pradesh", "WB": "West Bengal",
+        "RJ": "Rajasthan", "MP": "Madhya Pradesh", "KL": "Kerala", "AP": "Andhra Pradesh",
+        "HR": "Haryana", "PB": "Punjab"
+    }
+    
+    if plate_prefix in state_map:
+        state = state_map[plate_prefix]
+
     return {
         "plate_number": plate_number,
-        "owner_name": owners[index],
-        "vehicle_model": models[index],
-        "vehicle_color": colors[index],
-        "registration_date": f"2020-0{(index % 9) + 1}-15",
-        "registration_state": "Maharashtra",
-        "vehicle_type": "Private Car",
+        "owner_name": f"{owner_first} {owner_last}",
+        "vehicle_model": model,
+        "vehicle_color": color,
+        "registration_date": f"{year}-{month:02d}-{day:02d}",
+        "registration_state": state,
+        "vehicle_type": v_type,
         "status": "Active"
     }
 
